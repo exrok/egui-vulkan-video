@@ -1,0 +1,22 @@
+[package]
+name = "egui-vulkan-video"
+version = "0.1.0"
+edition = "2024"
+
+[features]
+# Substitutes the cfg-aliased `TexturePayload` with a CPU-only stand-in so
+# the cache, planner, and state-machine code can be exercised without a
+# Vulkan device. Tests enable it automatically via `cfg(test)`.
+vgs-sim = []
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+anyhow = "1"
+egui = "0.34"
+egui-wgpu = "0.34"
+gpu-video = { path = "./gpu-video" }
+jsony = "0.1.8"
+oorandom = "11.1"
+wgpu = { version = "29", default-features = false, features = ["vulkan"] }
+
+[workspace]
+members = ["gpu-video"]
