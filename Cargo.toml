@@ -19,4 +19,4 @@ oorandom = "11.1"
 wgpu = { version = "29", default-features = false, features = ["vulkan"] }
 
 [workspace]
-members = ["gpu-video"]
+members = ["gpu-video", "nv12-render-perf"]

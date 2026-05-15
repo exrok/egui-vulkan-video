@@ -69,6 +69,10 @@ name = "bench_pooled_wgpu"
 required-features = ["wgpu"]
 
 [[example]]
+name = "probe_wgpu_nv12"
+required-features = ["wgpu"]
+
+[[example]]
 name = "encode_wgpu"
 required-features = ["wgpu"]
 

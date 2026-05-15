@@ -11,8 +11,9 @@
 //!     encoded chunks from a caller-supplied transport, decodes H.264 / H.265
 //!     NAL units into NV12 `wgpu::Texture`s via [`decoder::VideoDecoder`],
 //!     and buffers decoded frames timestamp-ordered.
-//!   * [`Nv12Display`] (in [`render`]) holds the persistent `Rgba8Unorm` egui
-//!     texture and runs `gpu_video::WgpuNv12ToRgbaConverter` on each frame.
+//!   * [`Nv12Display`] (in [`render`]) paints decoded NV12 planes directly in
+//!     egui-wgpu's render pass when the adapter supports it. The older
+//!     NV12->RGBA texture path is allocated lazily only for fallback callers.
 //!
 //! On macOS this whole crate is `#[cfg]`-gated off because `gpu-video` only
 //! builds on Linux + Windows. Consumers should cfg-gate their UI affordances
@@ -66,7 +67,7 @@ use gpu_video::{
     parameters::VulkanDeviceDescriptor,
 };
 
-pub use render::Nv12Display;
+pub use render::{Nv12Display, Nv12DisplayStats, Nv12RenderPath};
 pub use source::VideoSource;
 
 /// Handle to the gpu-video Vulkan context. Cloned into every [`VideoSource`]

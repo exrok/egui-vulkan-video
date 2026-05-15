@@ -5,6 +5,27 @@ Experimental video playback for egui applications, backed by Vulkan Video.
 This crate is aimed at data-science and analysis tools that need smooth video
 scrubbing and playback while frames are streamed from a remote server
 
+Decoded frames stay as pooled NV12 `wgpu::Texture`s. On adapters that expose
+WGPU's `TEXTURE_FORMAT_NV12` feature, `Nv12Display` paints those planes directly
+inside egui-wgpu's render pass and skips the older intermediate RGBA display
+texture. The RGBA conversion path remains available as a lazy fallback.
+
+## Performance App
+
+`nv12-render-perf` is a separate workspace crate so the library does not depend
+on `eframe`. It defaults to a first-playthrough workload: one decoder reads the
+file forward once, each decoded frame is rendered once, and decoded frames are
+dropped instead of cached for replay.
+
+```sh
+cargo run -p nv12-render-perf -- /tmp/test.mkv --workload play --decoder pooled
+cargo run -p nv12-render-perf -- /tmp/test.mkv --workload play --decoder legacy
+```
+
+Use `--workload render` only for cached renderer stress tests; it reuses
+predecoded textures. `--workload seek` is a cold decoder-reset stress test, not
+normal playback.
+
 ## Status
 
 This is an experiment. The API and transport expectations may change.
