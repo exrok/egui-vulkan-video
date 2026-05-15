@@ -213,6 +213,12 @@ pub struct WorkerStats {
     pub preview_seeks_issued: u64,
     pub stale_epoch_frames_dropped: u64,
     pub dependency_frames_dropped: u64,
+    pub pooled_texture_allocations: u64,
+    pub pooled_texture_reuses: u64,
+    pub pooled_texture_overflow_allocations: u64,
+    pub pooled_texture_copy_fallback_frames: u64,
+    pub pooled_texture_direct_dst_frames: u64,
+    pub pooled_texture_reuse_waits: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

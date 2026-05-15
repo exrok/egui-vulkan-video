@@ -463,8 +463,10 @@ fn apply(
                     sm::Event::DecoderError(msg)
                 }
             };
+            let pool_stats = dec.output_pool_stats();
             {
                 let mut state = shared.state.lock().unwrap();
+                record_pool_stats(&mut state, pool_stats);
                 record_and_apply(&mut state, shared, event);
             }
             ApplyOutcome::Continue
@@ -511,8 +513,10 @@ fn apply(
                     sm::Event::DecoderError(msg)
                 }
             };
+            let pool_stats = dec.output_pool_stats();
             {
                 let mut state = shared.state.lock().unwrap();
+                record_pool_stats(&mut state, pool_stats);
                 record_and_apply(&mut state, shared, event);
             }
             ApplyOutcome::Continue
@@ -541,6 +545,15 @@ fn apply(
         }
         sm::Action::Shutdown => ApplyOutcome::Shutdown,
     }
+}
+
+fn record_pool_stats(state: &mut sm::WorkerState, stats: gpu_video::WgpuOutputPoolStats) {
+    state.stats.pooled_texture_allocations = stats.allocations;
+    state.stats.pooled_texture_reuses = stats.reuses;
+    state.stats.pooled_texture_overflow_allocations = stats.overflow_allocations;
+    state.stats.pooled_texture_copy_fallback_frames = stats.copy_fallback_frames;
+    state.stats.pooled_texture_direct_dst_frames = stats.direct_dst_frames;
+    state.stats.pooled_texture_reuse_waits = stats.reuse_waits;
 }
 
 fn rebuild_decoder(

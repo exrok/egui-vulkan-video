@@ -16,13 +16,19 @@ use crate::{
     },
 };
 use crate::{VulkanCommonError, wrappers::*};
+#[cfg(feature = "wgpu")]
+use crate::{WgpuDecodedTexture, WgpuOutputPoolConfig, WgpuOutputPoolStats};
 
 mod frame_sorter;
 mod h265;
 mod session_resources;
+#[cfg(feature = "wgpu")]
+mod wgpu_output;
 
 pub(crate) use frame_sorter::FrameSorter;
 pub(crate) use h265::H265VulkanDecoder;
+#[cfg(feature = "wgpu")]
+use wgpu_output::WgpuOutputTexturePool;
 
 pub struct VulkanDecoder<'a> {
     video_session_resources: Option<VideoSessionResources<'a>>,
@@ -31,6 +37,8 @@ pub struct VulkanDecoder<'a> {
     decoding_device: Arc<DecodingDevice>,
     usage_info: vk::VideoDecodeUsageInfoKHR<'a>,
     image_modifiers: ImageModifiers,
+    #[cfg(feature = "wgpu")]
+    wgpu_output_pool: Option<WgpuOutputTexturePool>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -130,6 +138,18 @@ impl<'a, 'b> DecodeSubmission<'a, 'b> {
         self.finish(wgpu_texture)
     }
 
+    #[cfg(feature = "wgpu")]
+    fn output_to_pooled_wgpu_texture(
+        self,
+        pool_config: WgpuOutputPoolConfig,
+    ) -> Result<DecodeResult<WgpuDecodedTexture>, VulkanDecoderError> {
+        let wgpu_texture = self
+            .decoder
+            .output_to_pooled_wgpu_texture(&self.decode_result.frame, pool_config)?;
+
+        self.finish(wgpu_texture)
+    }
+
     fn finish<T>(self, output: T) -> Result<DecodeResult<T>, VulkanDecoderError> {
         self.input_buffer.release_to_pool();
 
@@ -207,6 +227,8 @@ impl VulkanDecoder<'_> {
             reference_id_to_dpb_slot_index: Default::default(),
             usage_info,
             image_modifiers,
+            #[cfg(feature = "wgpu")]
+            wgpu_output_pool: None,
         })
     }
 }
@@ -239,6 +261,30 @@ impl<'a> VulkanDecoder<'a> {
         }
 
         Ok(result)
+    }
+
+    #[cfg(feature = "wgpu")]
+    pub fn decode_to_pooled_wgpu_textures(
+        &mut self,
+        decoder_instructions: &[DecoderInstruction],
+        pool_config: WgpuOutputPoolConfig,
+    ) -> Result<Vec<DecodeResult<WgpuDecodedTexture>>, VulkanDecoderError> {
+        let mut result = Vec::new();
+        for instruction in decoder_instructions {
+            if let Some(output) = self.decode(instruction)? {
+                result.push(output.output_to_pooled_wgpu_texture(pool_config)?);
+            }
+        }
+
+        Ok(result)
+    }
+
+    #[cfg(feature = "wgpu")]
+    pub fn wgpu_output_pool_stats(&self) -> WgpuOutputPoolStats {
+        self.wgpu_output_pool
+            .as_ref()
+            .map(WgpuOutputTexturePool::stats)
+            .unwrap_or_default()
     }
 
     pub(crate) fn decode<'b>(
@@ -851,6 +897,22 @@ impl<'a> VulkanDecoder<'a> {
         };
 
         Ok(wgpu_texture)
+    }
+
+    #[cfg(feature = "wgpu")]
+    fn output_to_pooled_wgpu_texture(
+        &mut self,
+        decode_output: &DecodeSubmissionImageInfo,
+        pool_config: WgpuOutputPoolConfig,
+    ) -> Result<WgpuDecodedTexture, VulkanDecoderError> {
+        let pool = self.wgpu_output_pool.get_or_insert_with(|| {
+            WgpuOutputTexturePool::new(
+                self.decoding_device.vulkan_device.clone(),
+                self.tracker.image_layout_tracker.clone(),
+                pool_config,
+            )
+        });
+        pool.copy_decode_output(&mut self.tracker, decode_output)
     }
 
     fn download_output(

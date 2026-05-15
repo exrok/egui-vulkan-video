@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use crate::{
     DecoderError, VulkanAdapter, VulkanDevice, VulkanEncoderError, VulkanInstance, WgpuInitError,
+    WgpuOutputPoolConfig, WgpuPooledTexturesDecoder, WgpuPooledTexturesDecoderH265,
     WgpuTexturesDecoder, WgpuTexturesDecoderH265, WgpuTexturesEncoderH264, WgpuTexturesEncoderH265,
     device::{
         DecoderParameters, EncoderParametersH264, EncoderParametersH265, VulkanDeviceDescriptor,
@@ -65,6 +66,62 @@ impl VulkanDevice {
             reference_ctx,
             vulkan_decoder,
             frame_sorter,
+        })
+    }
+
+    pub fn create_wgpu_pooled_textures_decoder_h264(
+        self: &Arc<Self>,
+        parameters: DecoderParameters,
+        output_pool_config: WgpuOutputPoolConfig,
+    ) -> Result<WgpuPooledTexturesDecoder, DecoderError> {
+        let parser = H264Parser::default();
+        let reference_ctx = ReferenceContext::new(parameters.missed_frame_handling);
+
+        let vulkan_decoder = VulkanDecoder::new(
+            Arc::new(self.decoding_device()?),
+            parameters.usage_flags,
+            ImageModifiers {
+                additional_queue_index: self.queues.transfer.family_index,
+                create_flags: Default::default(),
+                usage_flags: Default::default(),
+            },
+        )?;
+        let frame_sorter = FrameSorter::<crate::WgpuDecodedTexture>::new();
+
+        Ok(WgpuPooledTexturesDecoder {
+            parser,
+            reference_ctx,
+            vulkan_decoder,
+            frame_sorter,
+            output_pool_config,
+        })
+    }
+
+    pub fn create_wgpu_pooled_textures_decoder_h265(
+        self: &Arc<Self>,
+        parameters: DecoderParameters,
+        output_pool_config: WgpuOutputPoolConfig,
+    ) -> Result<WgpuPooledTexturesDecoderH265, DecoderError> {
+        let parser = H265Parser::default();
+        let reference_ctx = H265ReferenceContext::new(parameters.missed_frame_handling);
+
+        let vulkan_decoder = H265VulkanDecoder::new(
+            Arc::new(self.decoding_device_h265()?),
+            parameters.usage_flags,
+            ImageModifiers {
+                additional_queue_index: self.queues.transfer.family_index,
+                create_flags: Default::default(),
+                usage_flags: Default::default(),
+            },
+        )?;
+        let frame_sorter = FrameSorter::<crate::WgpuDecodedTexture>::new();
+
+        Ok(WgpuPooledTexturesDecoderH265 {
+            parser,
+            reference_ctx,
+            vulkan_decoder,
+            frame_sorter,
+            output_pool_config,
         })
     }
 

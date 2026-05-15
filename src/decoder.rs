@@ -9,7 +9,10 @@
 
 use std::sync::Arc;
 
-use gpu_video::{EncodedInputChunk, VulkanDevice, parameters::DecoderParameters};
+use gpu_video::{
+    EncodedInputChunk, VulkanDevice, WgpuOutputPoolConfig, WgpuOutputPoolStats,
+    parameters::DecoderParameters,
+};
 
 use crate::payload::TexturePayload;
 
@@ -19,12 +22,12 @@ const ANNEX_B_START: [u8; 4] = [0x00, 0x00, 0x00, 0x01];
 /// decoder is never instantiated in test / sim builds, so the stand-in
 /// arm just synthesizes a placeholder.
 #[cfg(not(any(test, feature = "vgs-sim")))]
-fn to_payload(tex: wgpu::Texture) -> TexturePayload {
+fn to_payload(tex: gpu_video::WgpuDecodedTexture) -> TexturePayload {
     Arc::new(tex)
 }
 
 #[cfg(any(test, feature = "vgs-sim"))]
-fn to_payload(_tex: wgpu::Texture) -> TexturePayload {
+fn to_payload(_tex: gpu_video::WgpuDecodedTexture) -> TexturePayload {
     Arc::new(crate::payload::TestPayload {
         ts_ms: 0,
         seq: 0,
@@ -86,8 +89,8 @@ pub struct DecoderConfig {
 }
 
 enum InnerDecoder {
-    H264(gpu_video::WgpuTexturesDecoder),
-    H265(gpu_video::WgpuTexturesDecoderH265),
+    H264(gpu_video::WgpuPooledTexturesDecoder),
+    H265(gpu_video::WgpuPooledTexturesDecoderH265),
 }
 
 pub struct VideoDecoder {
@@ -106,16 +109,22 @@ impl VideoDecoder {
         let inner = match config.codec {
             VideoCodec::H264 => InnerDecoder::H264(
                 device
-                    .create_wgpu_textures_decoder_h264(DecoderParameters::default())
+                    .create_wgpu_pooled_textures_decoder_h264(
+                        DecoderParameters::default(),
+                        WgpuOutputPoolConfig::default(),
+                    )
                     .map_err(|err| {
-                        anyhow::anyhow!("create_wgpu_textures_decoder_h264 failed: {err}")
+                        anyhow::anyhow!("create_wgpu_pooled_textures_decoder_h264 failed: {err}")
                     })?,
             ),
             VideoCodec::H265 => InnerDecoder::H265(
                 device
-                    .create_wgpu_textures_decoder_h265(DecoderParameters::default())
+                    .create_wgpu_pooled_textures_decoder_h265(
+                        DecoderParameters::default(),
+                        WgpuOutputPoolConfig::default(),
+                    )
                     .map_err(|err| {
-                        anyhow::anyhow!("create_wgpu_textures_decoder_h265 failed: {err}")
+                        anyhow::anyhow!("create_wgpu_pooled_textures_decoder_h265 failed: {err}")
                     })?,
             ),
         };
@@ -210,6 +219,13 @@ impl VideoDecoder {
                 texture: to_payload(frame.data),
             })
             .collect())
+    }
+
+    pub fn output_pool_stats(&self) -> WgpuOutputPoolStats {
+        match &self.inner {
+            InnerDecoder::H264(decoder) => decoder.output_pool_stats(),
+            InnerDecoder::H265(decoder) => decoder.output_pool_stats(),
+        }
     }
 }
 

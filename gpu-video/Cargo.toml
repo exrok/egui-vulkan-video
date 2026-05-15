@@ -61,6 +61,14 @@ name = "decode_wgpu"
 required-features = ["wgpu"]
 
 [[example]]
+name = "verify_pooled_wgpu"
+required-features = ["wgpu"]
+
+[[example]]
+name = "bench_pooled_wgpu"
+required-features = ["wgpu"]
+
+[[example]]
 name = "encode_wgpu"
 required-features = ["wgpu"]
 

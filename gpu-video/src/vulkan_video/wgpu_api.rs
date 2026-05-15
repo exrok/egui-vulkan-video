@@ -1,6 +1,6 @@
 use crate::{
     DecoderError, DecoderEvent, EncodedInputChunk, EncodedOutputChunk, InputFrame, OutputFrame,
-    VulkanEncoderError,
+    VulkanEncoderError, WgpuDecodedTexture, WgpuOutputPoolConfig, WgpuOutputPoolStats,
     codec::{
         h264::{H264Codec, encode::H264WriteParametersInfo},
         h265::{H265Codec, encode::H265WriteParametersInfo},
@@ -31,6 +31,137 @@ pub struct WgpuTexturesDecoderH265 {
     pub(crate) parser: H265Parser,
     pub(crate) reference_ctx: H265ReferenceContext,
     pub(crate) frame_sorter: FrameSorter<wgpu::Texture>,
+}
+
+/// A decoder that outputs pooled NV12 [`WgpuDecodedTexture`]s.
+pub struct WgpuPooledTexturesDecoder {
+    pub(crate) vulkan_decoder: VulkanDecoder<'static>,
+    pub(crate) parser: H264Parser,
+    pub(crate) reference_ctx: ReferenceContext,
+    pub(crate) frame_sorter: FrameSorter<WgpuDecodedTexture>,
+    pub(crate) output_pool_config: WgpuOutputPoolConfig,
+}
+
+/// An H.265 decoder that outputs pooled NV12 [`WgpuDecodedTexture`]s.
+pub struct WgpuPooledTexturesDecoderH265 {
+    pub(crate) vulkan_decoder: H265VulkanDecoder<'static>,
+    pub(crate) parser: H265Parser,
+    pub(crate) reference_ctx: H265ReferenceContext,
+    pub(crate) frame_sorter: FrameSorter<WgpuDecodedTexture>,
+    pub(crate) output_pool_config: WgpuOutputPoolConfig,
+}
+
+impl WgpuPooledTexturesDecoderH265 {
+    pub fn decode(
+        &mut self,
+        frame: EncodedInputChunk<'_>,
+    ) -> Result<Vec<OutputFrame<WgpuDecodedTexture>>, DecoderError> {
+        self.process_event(DecoderEvent::DecodeChunk(frame))
+    }
+
+    pub fn flush(&mut self) -> Result<Vec<OutputFrame<WgpuDecodedTexture>>, DecoderError> {
+        self.process_event(DecoderEvent::Flush)
+    }
+
+    pub fn output_pool_stats(&self) -> WgpuOutputPoolStats {
+        self.vulkan_decoder.wgpu_output_pool_stats()
+    }
+
+    pub fn process_event(
+        &mut self,
+        event: DecoderEvent<'_, H265AccessUnit>,
+    ) -> Result<Vec<OutputFrame<WgpuDecodedTexture>>, DecoderError> {
+        match event {
+            DecoderEvent::DecodeChunk(chunk) => {
+                let nalus = self.parser.parse(chunk.data, chunk.pts)?;
+                self.decode_access_units(nalus)
+            }
+            DecoderEvent::DecodeParsedFrame(au) => self.decode_access_units(vec![au]),
+            DecoderEvent::SignalFrameEnd => {
+                let access_units = self.parser.flush()?;
+                self.decode_access_units(access_units)
+            }
+            DecoderEvent::SignalDataLoss => {
+                self.reference_ctx.mark_missed_frames();
+                Ok(Vec::new())
+            }
+            DecoderEvent::Flush => {
+                let access_units = self.parser.flush()?;
+                let mut frames = self.decode_access_units(access_units)?;
+                frames.append(&mut self.frame_sorter.flush());
+                Ok(frames)
+            }
+        }
+    }
+
+    fn decode_access_units(
+        &mut self,
+        access_units: Vec<H265AccessUnit>,
+    ) -> Result<Vec<OutputFrame<WgpuDecodedTexture>>, DecoderError> {
+        let instructions =
+            compile_to_decoder_instructions_h265(&mut self.reference_ctx, access_units)?;
+        let unsorted_frames = self
+            .vulkan_decoder
+            .decode_to_pooled_wgpu_textures(&instructions, self.output_pool_config)?;
+        let sorted_frames = self.frame_sorter.put_frames(unsorted_frames);
+        Ok(sorted_frames)
+    }
+}
+
+impl WgpuPooledTexturesDecoder {
+    pub fn decode(
+        &mut self,
+        frame: EncodedInputChunk<'_>,
+    ) -> Result<Vec<OutputFrame<WgpuDecodedTexture>>, DecoderError> {
+        self.process_event(DecoderEvent::DecodeChunk(frame))
+    }
+
+    pub fn flush(&mut self) -> Result<Vec<OutputFrame<WgpuDecodedTexture>>, DecoderError> {
+        self.process_event(DecoderEvent::Flush)
+    }
+
+    pub fn output_pool_stats(&self) -> WgpuOutputPoolStats {
+        self.vulkan_decoder.wgpu_output_pool_stats()
+    }
+
+    pub fn process_event(
+        &mut self,
+        event: DecoderEvent<'_, AccessUnit>,
+    ) -> Result<Vec<OutputFrame<WgpuDecodedTexture>>, DecoderError> {
+        match event {
+            DecoderEvent::DecodeChunk(chunk) => {
+                let nalus = self.parser.parse(chunk.data, chunk.pts)?;
+                self.decode_access_units(nalus)
+            }
+            DecoderEvent::DecodeParsedFrame(au) => self.decode_access_units(vec![au]),
+            DecoderEvent::SignalFrameEnd => {
+                let access_units = self.parser.flush()?;
+                self.decode_access_units(access_units)
+            }
+            DecoderEvent::SignalDataLoss => {
+                self.reference_ctx.mark_missed_frames();
+                Ok(Vec::new())
+            }
+            DecoderEvent::Flush => {
+                let access_units = self.parser.flush()?;
+                let mut frames = self.decode_access_units(access_units)?;
+                frames.append(&mut self.frame_sorter.flush());
+                Ok(frames)
+            }
+        }
+    }
+
+    fn decode_access_units(
+        &mut self,
+        access_units: Vec<AccessUnit>,
+    ) -> Result<Vec<OutputFrame<WgpuDecodedTexture>>, DecoderError> {
+        let instructions = compile_to_decoder_instructions(&mut self.reference_ctx, access_units)?;
+        let unsorted_frames = self
+            .vulkan_decoder
+            .decode_to_pooled_wgpu_textures(&instructions, self.output_pool_config)?;
+        let sorted_frames = self.frame_sorter.put_frames(unsorted_frames);
+        Ok(sorted_frames)
+    }
 }
 
 impl WgpuTexturesDecoderH265 {

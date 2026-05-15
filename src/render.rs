@@ -6,7 +6,7 @@
 
 use egui_wgpu::RenderState;
 use gpu_video::{
-    FrameMetadata, OutputFrame, WgpuNv12ToRgbaConverter,
+    FrameMetadata, OutputFrame, WgpuDecodedTexture, WgpuNv12ToRgbaConverter,
     parameters::{ColorRange, ColorSpace, WgpuConverterParameters},
 };
 
@@ -16,8 +16,17 @@ pub struct Nv12Display {
     target_view: wgpu::TextureView,
     egui_texture_id: egui::TextureId,
     input_bind_groups: std::collections::VecDeque<CachedInputBindGroup>,
+    direct: Nv12DirectRenderer,
+    stats: Nv12DisplayStats,
     width: u32,
     height: u32,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Nv12DisplayStats {
+    pub rgba_blits: u64,
+    pub direct_paints: u64,
+    pub skipped_rgba_blits: u64,
 }
 
 struct CachedInputBindGroup {
@@ -26,6 +35,7 @@ struct CachedInputBindGroup {
 }
 
 const INPUT_BIND_GROUP_CACHE_FRAMES: usize = 8;
+const DIRECT_BIND_GROUP_CACHE_FRAMES: usize = 8;
 
 impl Nv12Display {
     pub fn new(render_state: &RenderState, width: u32, height: u32) -> anyhow::Result<Self> {
@@ -39,6 +49,7 @@ impl Nv12Display {
         )
         .map_err(|err| anyhow::anyhow!("WgpuNv12ToRgbaConverter::new failed: {err}"))?;
 
+        let direct = Nv12DirectRenderer::new(device, render_state.target_format);
         let (target, target_view) = create_target(device, width, height);
         let egui_texture_id = render_state.renderer.write().register_native_texture(
             device,
@@ -51,6 +62,8 @@ impl Nv12Display {
             target_view,
             egui_texture_id,
             input_bind_groups: std::collections::VecDeque::new(),
+            direct,
+            stats: Nv12DisplayStats::default(),
             width,
             height,
         })
@@ -62,6 +75,10 @@ impl Nv12Display {
 
     pub fn egui_texture_id(&self) -> egui::TextureId {
         self.egui_texture_id
+    }
+
+    pub fn stats(&self) -> Nv12DisplayStats {
+        self.stats
     }
 
     pub fn resize(&mut self, render_state: &RenderState, width: u32, height: u32) {
@@ -80,9 +97,37 @@ impl Nv12Display {
         self.height = height;
     }
 
-    /// Convert one NV12 frame onto the egui-registered RGBA target. Entirely
-    /// GPU-resident: cached input plane bind group, one render pass, one submit.
-    pub fn blit(
+    /// Build an egui-wgpu paint callback that samples the NV12 planes directly
+    /// in egui's render pass. This skips the persistent RGBA display target and
+    /// the extra pre-egui blit submit.
+    pub fn paint_callback(
+        &mut self,
+        rect: egui::Rect,
+        frame_id: u64,
+        nv12: &WgpuDecodedTexture,
+    ) -> anyhow::Result<egui::PaintCallback> {
+        let bind_group = self.direct.cached_bind_group(frame_id, nv12);
+        self.stats.direct_paints = self.stats.direct_paints.saturating_add(1);
+        self.stats.skipped_rgba_blits = self.stats.skipped_rgba_blits.saturating_add(1);
+        Ok(egui_wgpu::Callback::new_paint_callback(
+            rect,
+            Nv12PaintCallback {
+                pipeline: self.direct.pipeline.clone(),
+                bind_group,
+            },
+        ))
+    }
+
+    pub fn blit_pooled(
+        &mut self,
+        render_state: &RenderState,
+        frame_id: u64,
+        nv12: &WgpuDecodedTexture,
+    ) -> anyhow::Result<()> {
+        self.blit_texture(render_state, frame_id, nv12.texture())
+    }
+
+    pub fn blit_texture(
         &mut self,
         render_state: &RenderState,
         frame_id: u64,
@@ -98,6 +143,7 @@ impl Nv12Display {
         self.converter
             .convert(&mut encoder, &bind_group, &self.target_view);
         render_state.queue.submit(Some(encoder.finish()));
+        self.stats.rgba_blits = self.stats.rgba_blits.saturating_add(1);
         Ok(())
     }
 
@@ -142,6 +188,179 @@ impl Nv12Display {
             self.input_bind_groups.pop_front();
         }
         Ok(bind_group)
+    }
+}
+
+impl Nv12Display {
+    /// Convert one pooled NV12 frame onto the egui-registered RGBA target.
+    /// Prefer [`Self::paint_callback`] for new egui-wgpu integrations.
+    pub fn blit(
+        &mut self,
+        render_state: &RenderState,
+        frame_id: u64,
+        nv12: &WgpuDecodedTexture,
+    ) -> anyhow::Result<()> {
+        self.blit_pooled(render_state, frame_id, nv12)
+    }
+}
+
+struct Nv12DirectRenderer {
+    device: wgpu::Device,
+    pipeline: wgpu::RenderPipeline,
+    bind_group_layout: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
+    bind_groups: std::collections::VecDeque<CachedInputBindGroup>,
+}
+
+impl Nv12DirectRenderer {
+    fn new(device: &wgpu::Device, target_format: wgpu::TextureFormat) -> Self {
+        let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("vgs direct nv12 bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("vgs direct nv12 sampler"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            ..Default::default()
+        });
+        let shader = device.create_shader_module(wgpu::include_wgsl!("nv12_direct.wgsl"));
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("vgs direct nv12 pipeline layout"),
+            bind_group_layouts: &[Some(&bind_group_layout)],
+            immediate_size: 0,
+        });
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("vgs direct nv12 pipeline"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
+                targets: &[Some(target_format.into())],
+            }),
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        Self {
+            device: device.clone(),
+            pipeline,
+            bind_group_layout,
+            sampler,
+            bind_groups: std::collections::VecDeque::new(),
+        }
+    }
+
+    fn cached_bind_group(&mut self, frame_id: u64, nv12: &WgpuDecodedTexture) -> wgpu::BindGroup {
+        if let Some(pos) = self
+            .bind_groups
+            .iter()
+            .position(|cached| cached.frame_id == frame_id)
+        {
+            let cached = self
+                .bind_groups
+                .remove(pos)
+                .expect("cache position came from iter");
+            let bind_group = cached.bind_group.clone();
+            self.bind_groups.push_back(cached);
+            return bind_group;
+        }
+
+        let texture = nv12.texture();
+        let y_plane_view = texture.create_view(&wgpu::TextureViewDescriptor {
+            label: Some("vgs direct nv12 y plane view"),
+            format: Some(wgpu::TextureFormat::R8Unorm),
+            aspect: wgpu::TextureAspect::Plane0,
+            ..Default::default()
+        });
+        let uv_plane_view = texture.create_view(&wgpu::TextureViewDescriptor {
+            label: Some("vgs direct nv12 uv plane view"),
+            format: Some(wgpu::TextureFormat::Rg8Unorm),
+            aspect: wgpu::TextureAspect::Plane1,
+            ..Default::default()
+        });
+        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("vgs direct nv12 bind group"),
+            layout: &self.bind_group_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&y_plane_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&uv_plane_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+            ],
+        });
+        self.bind_groups.push_back(CachedInputBindGroup {
+            frame_id,
+            bind_group: bind_group.clone(),
+        });
+        while self.bind_groups.len() > DIRECT_BIND_GROUP_CACHE_FRAMES {
+            self.bind_groups.pop_front();
+        }
+        bind_group
+    }
+}
+
+struct Nv12PaintCallback {
+    pipeline: wgpu::RenderPipeline,
+    bind_group: wgpu::BindGroup,
+}
+
+impl egui_wgpu::CallbackTrait for Nv12PaintCallback {
+    fn paint(
+        &self,
+        _info: egui::PaintCallbackInfo,
+        render_pass: &mut wgpu::RenderPass<'static>,
+        _callback_resources: &egui_wgpu::CallbackResources,
+    ) {
+        render_pass.set_pipeline(&self.pipeline);
+        render_pass.set_bind_group(0, &self.bind_group, &[]);
+        render_pass.draw(0..3, 0..1);
     }
 }
 

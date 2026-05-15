@@ -26,7 +26,11 @@ use crate::{
         ImageWithView, OpenCommandBuffer, VideoSession, VideoSessionParameters,
     },
 };
+#[cfg(feature = "wgpu")]
+use crate::{WgpuDecodedTexture, WgpuOutputPoolConfig, WgpuOutputPoolStats};
 
+#[cfg(feature = "wgpu")]
+use super::wgpu_output::WgpuOutputTexturePool;
 use super::{
     DecodeResult, DecodeResultMetadata, DecodeSubmissionImageInfo, DecoderCommandBufferPools,
     DecoderTracker, DecoderTrackerWaitState, ImageModifiers, InFlightDecodeResources,
@@ -41,6 +45,8 @@ pub(crate) struct H265VulkanDecoder<'a> {
     decoding_device: Arc<H265DecodingDevice>,
     usage_info: vk::VideoDecodeUsageInfoKHR<'a>,
     image_modifiers: ImageModifiers,
+    #[cfg(feature = "wgpu")]
+    wgpu_output_pool: Option<WgpuOutputTexturePool>,
 }
 
 pub(crate) struct H265DecodeSubmission<'borrow, 'decoder> {
@@ -71,6 +77,18 @@ impl<'a, 'b> H265DecodeSubmission<'a, 'b> {
         let wgpu_texture = self
             .decoder
             .output_to_wgpu_texture(&self.decode_result.frame)?;
+
+        self.finish(wgpu_texture)
+    }
+
+    #[cfg(feature = "wgpu")]
+    fn output_to_pooled_wgpu_texture(
+        self,
+        pool_config: WgpuOutputPoolConfig,
+    ) -> Result<DecodeResult<WgpuDecodedTexture>, VulkanDecoderError> {
+        let wgpu_texture = self
+            .decoder
+            .output_to_pooled_wgpu_texture(&self.decode_result.frame, pool_config)?;
 
         self.finish(wgpu_texture)
     }
@@ -122,6 +140,8 @@ impl H265VulkanDecoder<'_> {
             pending_vps: Default::default(),
             usage_info,
             image_modifiers,
+            #[cfg(feature = "wgpu")]
+            wgpu_output_pool: None,
         })
     }
 }
@@ -152,6 +172,29 @@ impl<'a> H265VulkanDecoder<'a> {
             }
         }
         Ok(result)
+    }
+
+    #[cfg(feature = "wgpu")]
+    pub(crate) fn decode_to_pooled_wgpu_textures(
+        &mut self,
+        decoder_instructions: &[DecoderInstructionH265],
+        pool_config: WgpuOutputPoolConfig,
+    ) -> Result<Vec<DecodeResult<WgpuDecodedTexture>>, VulkanDecoderError> {
+        let mut result = Vec::new();
+        for instruction in decoder_instructions {
+            if let Some(output) = self.decode(instruction)? {
+                result.push(output.output_to_pooled_wgpu_texture(pool_config)?);
+            }
+        }
+        Ok(result)
+    }
+
+    #[cfg(feature = "wgpu")]
+    pub(crate) fn wgpu_output_pool_stats(&self) -> WgpuOutputPoolStats {
+        self.wgpu_output_pool
+            .as_ref()
+            .map(WgpuOutputTexturePool::stats)
+            .unwrap_or_default()
     }
 
     fn decode<'b>(
@@ -696,6 +739,22 @@ impl<'a> H265VulkanDecoder<'a> {
         };
 
         Ok(wgpu_texture)
+    }
+
+    #[cfg(feature = "wgpu")]
+    fn output_to_pooled_wgpu_texture(
+        &mut self,
+        decode_output: &DecodeSubmissionImageInfo,
+        pool_config: WgpuOutputPoolConfig,
+    ) -> Result<WgpuDecodedTexture, VulkanDecoderError> {
+        let pool = self.wgpu_output_pool.get_or_insert_with(|| {
+            WgpuOutputTexturePool::new(
+                self.decoding_device.vulkan_device.clone(),
+                self.tracker.image_layout_tracker.clone(),
+                pool_config,
+            )
+        });
+        pool.copy_decode_output(&mut self.tracker, decode_output)
     }
 
     fn download_output(

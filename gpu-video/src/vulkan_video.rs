@@ -90,6 +90,8 @@ pub mod parameters {
 #[cfg(feature = "wgpu")]
 mod wgpu_api;
 #[cfg(feature = "wgpu")]
+pub use crate::wgpu_helpers::{WgpuDecodedTexture, WgpuOutputPoolConfig, WgpuOutputPoolStats};
+#[cfg(feature = "wgpu")]
 pub use wgpu_api::*;
 
 use crate::codec::h264::H264Codec;
