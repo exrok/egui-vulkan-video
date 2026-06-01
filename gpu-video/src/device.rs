@@ -57,6 +57,44 @@ pub(crate) const ENCODE_CODEC_EXTENSIONS: &[&CStr] = &[
     vk::KHR_VIDEO_ENCODE_H265_NAME,
 ];
 
+fn append_supported_decode_codec_extensions(
+    capabilities: DecodeCapabilities,
+    required_extensions: &mut Vec<&'static CStr>,
+) {
+    if capabilities.h264.is_some_and(|h264| {
+        h264.baseline_profile.is_some()
+            || h264.main_profile.is_some()
+            || h264.high_profile.is_some()
+    }) {
+        required_extensions.push(vk::KHR_VIDEO_DECODE_H264_NAME);
+    }
+    if capabilities
+        .h265
+        .is_some_and(|h265| h265.main_profile.is_some())
+    {
+        required_extensions.push(vk::KHR_VIDEO_DECODE_H265_NAME);
+    }
+}
+
+fn append_supported_encode_codec_extensions(
+    capabilities: EncodeCapabilities,
+    required_extensions: &mut Vec<&'static CStr>,
+) {
+    if capabilities.h264.is_some_and(|h264| {
+        h264.baseline_profile.is_some()
+            || h264.main_profile.is_some()
+            || h264.high_profile.is_some()
+    }) {
+        required_extensions.push(vk::KHR_VIDEO_ENCODE_H264_NAME);
+    }
+    if capabilities
+        .h265
+        .is_some_and(|h265| h265.main_profile.is_some())
+    {
+        required_extensions.push(vk::KHR_VIDEO_ENCODE_H265_NAME);
+    }
+}
+
 /// Describes a [`VulkanDevice`].
 /// Used by [`VulkanAdapter::create_device`]
 #[derive(Default, Clone)]
@@ -294,26 +332,21 @@ impl VulkanDevice {
         adapter: VulkanAdapter<'_>,
         #[allow(unused)] descriptor: &VulkanDeviceDescriptor,
     ) -> Result<Self, VulkanInitError> {
-        let mut required_extensions = REQUIRED_EXTENSIONS
-            .iter()
-            .copied()
-            .chain(match adapter.supports_decoding() {
-                true => DECODE_EXTENSIONS.iter().copied(),
-                false => [].iter().copied(),
-            })
-            .chain(match adapter.supports_decoding() {
-                true => DECODE_CODEC_EXTENSIONS.iter().copied(),
-                false => [].iter().copied(),
-            })
-            .chain(match adapter.supports_encoding() {
-                true => ENCODE_EXTENSIONS.iter().copied(),
-                false => [].iter().copied(),
-            })
-            .chain(match adapter.supports_encoding() {
-                true => ENCODE_CODEC_EXTENSIONS.iter().copied(),
-                false => [].iter().copied(),
-            })
-            .collect::<Vec<_>>();
+        let mut required_extensions = REQUIRED_EXTENSIONS.to_vec();
+        if adapter.supports_decoding() {
+            required_extensions.extend(DECODE_EXTENSIONS.iter().copied());
+            append_supported_decode_codec_extensions(
+                adapter.info.decode_capabilities,
+                &mut required_extensions,
+            );
+        }
+        if adapter.supports_encoding() {
+            required_extensions.extend(ENCODE_EXTENSIONS.iter().copied());
+            append_supported_encode_codec_extensions(
+                adapter.info.encode_capabilities,
+                &mut required_extensions,
+            );
+        }
 
         #[cfg(feature = "wgpu")]
         append_wgpu_device_extensions(&adapter, descriptor.wgpu_features, &mut required_extensions);

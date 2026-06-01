@@ -13,7 +13,11 @@ fn main() {
 
     let vulkan_instance = VulkanInstance::new().unwrap();
     let vulkan_adapter = vulkan_instance
-        .create_adapter(&VulkanAdapterDescriptor::default())
+        .create_adapter(&VulkanAdapterDescriptor {
+            supports_decoding: true,
+            supports_encoding: true,
+            ..Default::default()
+        })
         .unwrap();
     let vulkan_device = vulkan_adapter
         .create_device(&VulkanDeviceDescriptor::default())

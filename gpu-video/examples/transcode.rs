@@ -47,7 +47,11 @@ fn main() {
 
     let instance = VulkanInstance::new().unwrap();
     let adapter = instance
-        .create_adapter(&VulkanAdapterDescriptor::default())
+        .create_adapter(&VulkanAdapterDescriptor {
+            supports_decoding: true,
+            supports_encoding: true,
+            ..Default::default()
+        })
         .unwrap();
     let device = adapter
         .create_device(&VulkanDeviceDescriptor::default())

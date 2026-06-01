@@ -1,5 +1,8 @@
 pub mod capabilities {
-    pub use crate::adapter::AdapterInfo;
+    pub use crate::adapter::{
+        AdapterInfo, VulkanAdapterDiagnostic, VulkanAdapterSelectionReport,
+        VulkanQueueFamilyDiagnostic,
+    };
     pub use crate::device::caps::{
         DecodeCapabilities, DecodeH264Capabilities, DecodeH264ProfileCapabilities,
         DecodeH265Capabilities, DecodeH265ProfileCapabilities, EncodeCapabilities,
@@ -10,7 +13,7 @@ pub mod capabilities {
 }
 
 pub mod parameters {
-    pub use crate::adapter::VulkanAdapterDescriptor;
+    pub use crate::adapter::{VulkanAdapterDescriptor, VulkanDeviceSelector};
     pub use crate::device::{
         ColorRange, ColorSpace, DecoderParameters, EncoderOutputParameters, EncoderParametersH264,
         EncoderParametersH265, MissedFrameHandling, Rational, VideoParameters,

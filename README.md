@@ -33,3 +33,21 @@ This is an experiment. The API and transport expectations may change.
 The crate is disabled on macOS. It targets platforms where the bundled
 `gpu-video` crate can use Vulkan Video, currently Linux and Windows with
 compatible GPU drivers.
+
+## Device Selection
+
+Playback requires Vulkan Video decode only; encode support is not required.
+By default, bootstrap chooses the first physical device that satisfies decode,
+wgpu, queue, and NV12-profile requirements.
+
+Set `VGS_VULKAN_DEVICE` to force a device when the Vulkan loader enumerates an
+integrated GPU first:
+
+```sh
+VGS_VULKAN_DEVICE=1 cargo run --release
+VGS_VULKAN_DEVICE=name=NVIDIA cargo run --release
+VGS_VULKAN_DEVICE=vendor=0x10de,device=0x2684 cargo run --release
+```
+
+Accepted selector keys are `index`, `vendor`, `device`, and `name`. A bare
+integer is treated as `index`.

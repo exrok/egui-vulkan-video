@@ -124,6 +124,12 @@ impl VulkanInstance {
     ) -> Result<VulkanAdapter<'a>, VulkanInitError> {
         self.iter_adapters()?
             .find(|adapter| {
+                if let Some(selector) = &descriptor.device_selector
+                    && !selector.matches_info(adapter.info())
+                {
+                    return false;
+                }
+
                 if (descriptor.supports_decoding && !adapter.supports_decoding())
                     || (descriptor.supports_encoding && !adapter.supports_encoding())
                 {
@@ -140,6 +146,17 @@ impl VulkanInstance {
                 true
             })
             .ok_or(VulkanInitError::NoDevice)
+    }
+
+    /// Describes every Vulkan physical device considered by [`Self::create_adapter`].
+    ///
+    /// This is intended for user-facing bootstrap errors: it includes devices
+    /// that are discarded before they can become [`VulkanAdapter`] values.
+    pub fn adapter_selection_report(
+        &self,
+        descriptor: &VulkanAdapterDescriptor,
+    ) -> Result<crate::adapter::VulkanAdapterSelectionReport, VulkanInitError> {
+        crate::adapter::adapter_selection_report(self, descriptor)
     }
 
     /// Iterator over all available [`VulkanAdapter`]s that support at least decoding or encoding.
